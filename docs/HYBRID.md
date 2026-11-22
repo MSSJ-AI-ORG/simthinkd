@@ -60,6 +60,9 @@ Which rows train the forest:
 - If no row has a `forest_id`: every row of the train split, each on its own.
 
 Rows without a `forest_id` (for example synthetic rows added only for the decider) are not used to train the forest.
+The forest sees its examples in the order they first appear in `rows`; a forest's bootstrap draws depend on that
+order, so the same rows in the same order (and the same settings and seed) give the same forest as a plain
+`RandomForestClassifier` fitted on them.
 
 The folder holds the decider (`weights.npz`, `decider.json`) and the forest (`forest/forest.pkl`, `forest/forest.json`).
 `decider.json` gets a `hybrid` entry: the forest's folder, its SHA-256, the numbers it reads and how many examples

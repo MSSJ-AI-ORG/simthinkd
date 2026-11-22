@@ -215,6 +215,7 @@ def fit_hybrid(rows, out, *, forest_params=None, forest_seed=0, forest_inputs=No
       - rows with a "forest_id" (rows that share one forest_id are one forest example: the same shot repeated with a
         weight, for instance; their measures and labels must agree);
       - if no row has a forest_id: every row of the train split, each its own example.
+    The forest sees its examples in the order they first appear in rows (bootstrap draws depend on that order).
     Forest training rows get the forest's OOB probability; every other row (validation, calibration, extra
     synthetic rows without forest_id) gets the whole forest's probability, which is also honest because the forest
     never saw them. The probabilities go in as measures forest_p_<choice>; the decider is then trained by fit_rows.
@@ -252,7 +253,7 @@ def fit_hybrid(rows, out, *, forest_params=None, forest_seed=0, forest_inputs=No
         row_key = lambda r: str(r['id']) if str(r['id']) in examples else None  # noqa: E731
     if not examples:
         raise ValueError('no forest training rows')
-    order = sorted(examples)
+    order = list(examples)   # first appearance in rows: the same rows in the same order give the same forest
     inputs = list(forest_inputs) if forest_inputs else sorted(set().union(*(set(examples[k][0]) for k in order)))
     head = ForestHead(choices, inputs, forest_params, forest_seed, n_estimators)
     oob = head.fit([examples[k][0] for k in order], [examples[k][1] for k in order])
