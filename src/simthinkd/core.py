@@ -151,9 +151,13 @@ class Decision:
 
 
 class Decider:
-    """A trained decider. `Decider("doom-defend")`, `Decider("path/to/folder_or.npz")`."""
+    """A trained decider. `Decider("doom-defend")`, `Decider("path/to/folder_or.npz")`.
 
-    def __init__(self, name_or_path='doom-defend'):
+    check_sha256 (0.6.0.dev0, default True): a folder's card (decider.json) records the SHA-256 of its weights file; a
+    weights file that does not match is refused (RuntimeError), as the shipped presets always were. 0.5.0 did not check
+    folders; check_sha256=False loads as 0.5.0 did. A card without a recorded "sha256" loads unchecked, as before."""
+
+    def __init__(self, name_or_path='doom-defend', check_sha256=True):
         preset = PRESETS.get(name_or_path)
         if preset:
             path = WEIGHTS / preset['weights']
@@ -167,6 +171,12 @@ class Decider:
                 card = json.loads((path / 'decider.json').read_text(encoding='utf8'))
                 self.preset = dict(card, name=card.get('name', path.name))
                 path = path / card['weights']
+                recorded = card.get('sha256')
+                if check_sha256 and recorded is not None:
+                    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                    if digest != recorded:
+                        raise RuntimeError(f'weights file {path.name} does not match the SHA-256 recorded in decider.json '
+                                           f'({digest[:12]} != {str(recorded)[:12]}); pass check_sha256=False to load it anyway')
             else:
                 self.preset = {'name': path.stem, 'actions': None, 'goal': '', 'url': 'sim://custom', 'title': '',
                                'model': path.stem}

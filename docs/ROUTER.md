@@ -45,7 +45,9 @@ every route ─► HandoffMonitor ─► fired ─► relearn: teacher labels �
 7. `relearn` refuses to run while the router's monitor has not fired, unless `force=True`. It builds the new training set
    from `base_examples` (what the current decider learned) plus the teacher's labels. It keeps at most 8 labels and
    trains with `simthinkd.fit` (or `trainer=`). Only then does it swap the decider. If training fails, the old decider
-   stays. Each run appends one JSON line (`simthinkd-relearn/1`) to `log`.
+   stays. Each run appends one JSON line (`simthinkd-relearn/1`) to `log`. Optional guards (0.6.0.dev0, off by
+   default): an archive of every training set, required label descriptions, and an old/new comparison on held-out
+   shots before the swap. See docs/RELEARN_SAFETY.md.
 8. `route()` and `swap()` share one lock, so routes in flight finish on the decider they started with. One router
    follows one episode at a time.
 

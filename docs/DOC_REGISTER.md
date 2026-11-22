@@ -14,6 +14,8 @@ or "not applicable" with the reason. "Internal" means it exists outside this rep
 | R5 | A reproducibility test and a preregistration template (PREREG sealed by hash) as a repository example. |
 | R6 | Backward compatibility: the 0.3.0 public API and its tests are unchanged. |
 | R8 | Screen actions (0.5.0): general guards for screen control with no site values inside (no-click bands, open link by address, expected screen after an action, rule first, success from page text); manual docs/SCREEN.md. |
+| R9 | Relearn safety (0.6.0.dev0, off by default): archive of every training set merged in automatically, placeholder label descriptions warned or refused, old/new comparison on held-out shots before the swap; manual docs/RELEARN_SAFETY.md. |
+| R10 | A decider loaded from a folder is refused when its weights file does not match the `sha256` in its card (default on, can be switched off). |
 | R7 | DOM input as an extra or alternative input, and a two-step hybrid (capture decides, DOM verifies). No typed values leak, bounded length, deterministic order. A generic popup rule that closes only popups without a decision. The frozen router.py, relearn.py and adapters.py are not changed. |
 
 ## Requirements traceability (RTM)
@@ -28,6 +30,8 @@ or "not applicable" with the reason. "Internal" means it exists outside this rep
 | R6 | CHANGELOG.md 0.4.0 | src/simthinkd/__init__.py (new names added, none removed) | test_router.py: `test_public_api_of_030_is_unchanged`, `test_router_on_a_real_decider_keeps_its_answers`, `test_router_loads_a_decider_by_name`; all 0.3.0 tests unchanged | pass |
 | R7 | docs/ROUTER.md (DOM input) | src/simthinkd/dom_adapter.py: `DomAdapter`, `CombinedAdapter`, `DomVerifier`, `Verdict`, `VerifiedRouter`, `PopupGuard`, `PopupVerdict`, `DOM_SNAPSHOT_JS`, reason `verify_disagree` | tests/test_dom_adapter.py: `test_dom_sentence_form`, `test_dom_order_is_deterministic`, `test_dom_length_is_bounded`, `test_no_typed_values_or_query_leak`, `test_combined_is_the_union`, `test_lookalike_told_apart_only_with_dom` (negative), `test_verifier_fit_and_reasons`, `test_verified_router_hands_over_on_disagreement`, `test_verifier_point_and_per_call_target`, `test_popup_guard` (negatives: popups that ask for a decision), `test_exports`; measured on the v2.1 test app in an internal experiment (not published) | pass |
 | R8 | docs/SCREEN.md (Guards, loop) | src/simthinkd/screen_actions.py: `NoClickBands`, `open_or_press`, `ExpectAfter`, `RuleFirst`, `PageTextCheck` | tests/test_screen_actions.py (5 tests, each with a planted wrong case) | pass |
+| R9 | docs/RELEARN_SAFETY.md (1-3) | src/simthinkd/relearn.py: `relearn(archive=, descriptions=, placeholder=, holdout=, max_drop=)`, `RelearnReport.swapped` / `.safety` | tests/test_relearn_safety.py: `test_default_log_line_is_the_050_line`, `test_archive_keeps_old_examples_without_base_examples`, `test_placeholder_labels_refuse_warn_or_describe`, `test_worse_new_decider_is_not_swapped_and_is_logged` (negative), `test_holdout_without_max_drop_only_measures_and_reports_overlap`; tests/test_router_example.py unchanged | pass |
+| R10 | docs/RELEARN_SAFETY.md (4) | src/simthinkd/core.py: `Decider(path, check_sha256=True)` | tests/test_relearn_safety.py: `test_card_hash_good_card_loads`, `test_card_hash_swapped_weights_are_refused_unless_turned_off` (negative), `test_card_hash_wrong_record_and_missing_record` (negative) | pass |
 
 ## Register (35 document types)
 
