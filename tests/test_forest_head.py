@@ -212,3 +212,20 @@ def _plain_folder(folder):
     card = {'name': 'plain', 'actions': info['actions'], 'goal': info['goal'], 'weights': 'weights.npz'}
     (folder / 'decider.json').write_text(json.dumps(card), encoding='utf8')
     return folder
+
+
+def test_fit_hybrid_forest_equals_plain_forest_on_the_same_rows(tmp_path):
+    pytest.importorskip('torch')
+    from sklearn.ensemble import RandomForestClassifier
+    rows, actions = belt_rows(n=120, repeat=3)
+    hd = fit_hybrid(rows, tmp_path / 'h', forest_params={'max_depth': 5}, forest_seed=9, n_estimators=50, steps=20,
+                    quiet=True)
+    first = {}
+    for r in rows:
+        if 'forest_id' in r:
+            first.setdefault(r['forest_id'], r)
+    X = hd.forest.matrix([r['request']['state']['measures'] for r in first.values()])
+    y = hd.forest._labels([r['expected']['operation'] for r in first.values()])
+    plain = RandomForestClassifier(n_estimators=50, random_state=9, n_jobs=1, max_depth=5).fit(X, y)
+    probe = [{'speed': s / 7, 'heat': h / 9} for s in range(28) for h in range(9)]
+    assert np.array_equal(hd.forest.predict_proba(probe), hd.forest._expand(plain.predict_proba(hd.forest.matrix(probe))))
