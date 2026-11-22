@@ -75,10 +75,34 @@ def _probabilities(torch, scores, groups, mask, temperature=1.):
     return (conditional * op[:, None]).sum(-1), op
 
 
-def _encode_rows(torch, items, device):
+def measure_spec(rows):
+    """Measure spec from the training rows: names seen in their requests; per name the mean and standard deviation
+    (std 1 when constant) and the four quintile cut points. Written into decider.json as "measures"."""
+    values = {}
+    for row in rows:
+        for name, value in (row['request']['state'].get('measures') or {}).items():
+            values.setdefault(name, []).append(float(value))
+    if not values:
+        return None
+    names = sorted(values)
+    too_few = [n for n in names if len(values[n]) < 5]
+    if too_few:
+        raise ValueError(f'each measure needs at least 5 training values; too few for {too_few}')
+    mean, std, cuts = [], [], []
+    for name in names:
+        v = np.asarray(values[name], np.float64)
+        mean.append(float(v.mean()))
+        s = float(v.std())
+        std.append(s if s > 1e-12 else 1.)
+        cuts.append([float(np.quantile(v, q)) for q in (0.2, 0.4, 0.6, 0.8)])
+    return {'names': names, 'mean': mean, 'std': std, 'cuts': cuts, 'levels': 5,
+            'fitted_on_values': {n: len(values[n]) for n in names}}
+
+
+def _encode_rows(torch, items, device, spec=None):
     features, groups, labels = [], [], []
     for row in items:
-        x, g, candidates, _ = encode(row['request'])
+        x, g, candidates, _ = encode(row['request'], spec)
         gold = row['expected']
         op = gold['operation']
         target = gold.get(op.lower() + '_target')
@@ -164,9 +188,10 @@ def fit_rows(rows, out, steps=600, seed=31, card=None, quiet=False):
         splits[row.get('split') or split_for(row['id'])].append(row)
     if min(len(v) for v in splits.values()) == 0:
         raise ValueError('need enough examples for train/validation/calibration splits (about 100 or more)')
+    spec = measure_spec(splits['train'])
     parts = {}
     for name, items in splits.items():
-        parts[name], width = _encode_rows(torch, items, device)
+        parts[name], width = _encode_rows(torch, items, device, spec)
     torch.manual_seed(seed)
     initial = _ranker(torch, width).to(device)
     model, record = _fit_one(torch, initial, parts['train'], parts['validation'], steps, seed, log)
@@ -186,6 +211,8 @@ def fit_rows(rows, out, steps=600, seed=31, card=None, quiet=False):
                  'calibration_brier': min(losses), 'device': device, 'torch': torch.__version__,
                  'created_at': datetime.now(timezone.utc).isoformat(),
                  'initialization': 'random (no pretrained weights)'})
+    if spec is not None:
+        card['measures'] = spec
     (out / 'decider.json').write_text(json.dumps(card, ensure_ascii=False, indent=1), encoding='utf8')
     return Decider(str(out))
 
@@ -197,10 +224,12 @@ def fit(examples, actions, goal='', out='my_decider', steps=600, seed=31, name=N
     rows = []
     for i, item in enumerate(examples):
         state, action = (item['state'], item['action']) if isinstance(item, dict) else item
+        measures = item.get('measures') if isinstance(item, dict) else None
         if action not in actions:
             raise ValueError(f'example {i}: action {action!r} is not in actions')
         row_id = f'ex{i:07d}:' + hashlib.sha256(state.encode()).hexdigest()[:8]
-        rows.append({'id': row_id, 'request': build_request(state, actions, goal), 'expected': {'operation': action}})
+        rows.append({'id': row_id, 'request': build_request(state, actions, goal, measures=measures),
+                     'expected': {'operation': action}})
     card = {'name': name or Path(out).name, 'actions': dict(actions), 'goal': goal,
             'url': 'sim://custom', 'title': '', 'model': 'simthinkd'}
     return fit_rows(rows, out, steps=steps, seed=seed, card=card, quiet=quiet)

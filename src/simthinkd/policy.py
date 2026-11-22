@@ -6,8 +6,10 @@ Hash compression is lossy; this is not a general pretrained language encoder.
 """
 import hashlib
 import json
+import math
 import re
 import unicodedata
+from bisect import bisect_right
 from functools import lru_cache
 from pathlib import Path
 
@@ -16,6 +18,34 @@ import numpy as np
 D = 192
 OPS = ['CLICK', 'TYPE_TEXT', 'SELECT', 'WAIT', 'SCROLL_DOWN', 'SCROLL_UP', 'DONE', 'BLOCKED']
 ROLES = ['link', 'button', 'textbox', 'searchbox', 'combobox', 'checkbox', 'option', 'radio']
+# Numeric input (measures). Choice slots = the most choices one question may offer (build_request allows 8).
+SLOTS = 8
+LEVELS = 5  # five quintile levels per measure, cut points from the training rows
+
+
+def measure_features(spec, measures):
+    """Per-request measure vector: standardized values, then one-hot quintile level per measure.
+    A measure that the request does not carry contributes zeros. Returns float32 of length 6 * len(names)."""
+    names = spec['names']
+    if measures is None:
+        measures = {}
+    if not isinstance(measures, dict):
+        raise ValueError('measures must be a {name: number} dict')
+    unknown = sorted(set(measures) - set(names))
+    if unknown:
+        raise ValueError(f'measures names not learned by this decider: {unknown}')
+    z = np.zeros(len(names), np.float32)
+    level = np.zeros((len(names), LEVELS), np.float32)
+    for i, name in enumerate(names):
+        value = measures.get(name)
+        if value is None:
+            continue
+        number = float(value)
+        if not math.isfinite(number):
+            raise ValueError(f'measure {name!r} must be a finite number')
+        z[i] = (number - spec['mean'][i]) / spec['std'][i]
+        level[i, bisect_right(spec['cuts'][i], number)] = 1.
+    return np.concatenate([z, level.ravel()]).astype(np.float32)
 
 
 def tokens(text):
@@ -72,11 +102,16 @@ def overlap(a, b):
             float(bool(str(b)) and str(b).casefold() in str(a).casefold())]
 
 
-def encode(body):
+def encode(body, spec=None):
+    """Feature rows for one question. `spec` (a decider that learned measures) appends, to every row,
+    the measure vector times that row's choice slot; without spec the features are exactly the text features."""
     rows, operations = rows_for(body)
     instructions = body['questions']['operation'].get('instructions', {})
     goal = text(instructions.get('goal', ''))
     state = body['state']
+    if spec is None and state.get('measures') is not None:
+        raise ValueError('this decider learned no measures; send the situation as text only')
+    mfeat = measure_features(spec, state.get('measures')) if spec is not None else None
     page = text(state.get('page', {}))
     history = text(state.get('recent_actions', []))
     page_state = state.get('page', {}) if isinstance(state.get('page', {}), dict) else {}
@@ -132,7 +167,14 @@ def encode(body):
         is_done = float(row['operation'] == 'DONE')
         page_match = overlap(goal, page_text) + char_overlap(goal, page_text)
         numeric += page_match + [is_done*v for v in page_match]
-        result.append(np.concatenate([*shared, hashed(local), hashed(focus), *products, np.array(numeric, np.float32)]))
+        vector = np.concatenate([*shared, hashed(local), hashed(focus), *products, np.array(numeric, np.float32)])
+        if mfeat is not None:
+            if row['group'] >= SLOTS:
+                raise ValueError(f'the measure input supports at most {SLOTS} choices')
+            slot = np.zeros(SLOTS, np.float32)
+            slot[row['group']] = 1.
+            vector = np.concatenate([vector, np.kron(slot, mfeat)])
+        result.append(vector)
     return np.stack(result), np.array([r['group'] for r in rows], np.int64), rows, operations
 
 
@@ -157,14 +199,21 @@ def distributions(scores, groups, temperature=1.):
 
 
 class Policy:
-    def __init__(self, path):
+    def __init__(self, path, spec=None):
         self.path = Path(path)
         self.digest = hashlib.sha256(self.path.read_bytes()).hexdigest()
         with np.load(path, allow_pickle=False) as saved:
             self.w = {key: saved[key].copy() for key in saved.files}
         self.temperature = float(self.w.get('temperature', 1.))
+        self.spec = spec
+
+    def check_width(self, x):
+        if x.shape[1] != self.w['local.weight'].shape[1]:
+            raise ValueError(f'features have {x.shape[1]} columns, weights expect {self.w["local.weight"].shape[1]}; '
+                             'the decider folder and its measure spec (decider.json) do not match the weights')
 
     def scores(self, x):
+        self.check_width(x)
         w = self.w
         h = np.maximum(0, x @ w['local.weight'].T + w['local.bias'])
         context = np.concatenate([h.mean(0), h.max(0)])
@@ -173,7 +222,7 @@ class Policy:
         return (z @ w['score.weight'].T + w['score.bias'])[:, 0]
 
     def predict(self, body):
-        return self.decode(encode(body), self.scores)
+        return self.decode(encode(body, self.spec), self.scores)
 
     def decode(self, encoded, scores):
         x, groups, rows, operations = encoded
@@ -190,6 +239,7 @@ class Policy:
             return []
         if any(len(b) == 0 for b in blocks):
             raise ValueError('every block needs at least one row')
+        self.check_width(blocks[0])
         sizes = np.array([len(b) for b in blocks])
         starts = np.concatenate([[0], np.cumsum(sizes)[:-1]])
         w = self.w
@@ -203,7 +253,7 @@ class Policy:
 
     def predict_batch(self, bodies):
         """predict() for many requests: encoding is per request, the network runs once over all of them."""
-        encoded = [encode(b) for b in bodies]
+        encoded = [encode(b, self.spec) for b in bodies]
         if not encoded:
             return []
         return [self.decode(e, s) for e, s in zip(encoded, self.scores_batch([e[0] for e in encoded]))]

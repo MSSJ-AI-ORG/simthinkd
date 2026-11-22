@@ -1,0 +1,68 @@
+심씽크 D 복사본 숫자 입구 (PREREG_simthinkd_numeric_v0.5 · 1번) — 2026-11-22
+원본 H:/01_Work_and_Projects/rlcd/simthinkd_oss 는 건드리지 않았다. 고친 곳은 이 복사본뿐이다.
+
+1. 복사 (무엇을 뺐나)
+- 복사: simthinkd_oss 전체(src · tests · docs · examples · web · thermostat · tools · ops · space · java · notebooks 등).
+- 뺌: build/ (3.7M · 빌드 산출) · assets/ (17M · 그림·소개 자산, 판정과 무관) · .pytest_cache · __pycache__ · *.egg-info(설치 때 다시 생김).
+- 원본에 .git 폴더는 없었다. 가중치 npz 2개(src/simthinkd/weights)는 빠짐없이 복사(판정에 필요).
+- 가상환경: H:/01_Work_and_Projects/rlcd/simthinkd_numfork/.venv (Python 3.12.10 · 시스템 파이썬 아님).
+  numpy 2.5.5 · torch 2.15.0+cpu · pytest · nbformat · nbclient · ipykernel · simthinkd 0.3.0 편집 가능 설치([train] 포함).
+
+2. 설계 (고른 방식과 이유)
+- 입력: build_request(..., measures={이름: 숫자}) 와 Decider.decide/request(..., measures=) 가 받는다. 요청 상태 state.measures 에 들어간다.
+- 배울 때 (train.py fit_rows → measure_spec): 배우기 몫(train 나눔)의 요청에 든 이름마다 평균 · 표준편차(0 이면 1) · 5분위 경계 4개(20/40/60/80%)를 정한다. 이름은 정렬해 고정. 값이 5개 미만이면 거부.
+  결과는 decider.json 의 "measures" 칸에 저장(모델 파일 weights.npz 옆). 시험·검증 몫으로는 정하지 않는다.
+- 특징 (policy.py measure_features): 이름마다 [표준화 값 1 + 구간 원핫 5] = 6칸. 없는 이름은 0.
+  구간 = bisect_right(경계, 값) 로 0~4. 값이 커지면 표준화 값은 단조 증가, 구간은 낮은 쪽에서 높은 쪽으로만 간다.
+- 선택지마다 따로 무게: 행의 선택지 순번(0~7)을 원핫으로 만들고 numpy.kron 으로 곱해 붙인다. 행마다 자기 순번 칸만 0 이 아닌 값을 가진다.
+  선택지는 최대 8개(build_request 제한과 같음). 8 이상은 ValueError.
+- measures 없는 요청: 붙는 블록은 전부 0 으로 채운다 (블록 길이 = 8 × 6 × 이름 수). 0 입력은 첫 층 곱셈에 기여하지 않으므로 결정은 원본과 같다.
+  (대안으로 "measures 가 있을 때만 붙이기"를 택하면 모델 입력 길이가 요청마다 달라 학습된 가중치와 맞지 않는다. 그래서 0 채우기를 골랐다.)
+- measures 없는 원본 판단기(preset doom-defend / doom-corridor · 숫자 칸 없는 decider.json)는 encode 가 spec=None 으로 불려 코드 경로가 바뀌지 않는다(블록 자체가 안 붙음).
+- 안전장치: ① measures 를 숫자 칸 없는 판단기에 보내면 ValueError ② 학습 때 없던 이름이면 ValueError ③ nan/inf 는 ValueError
+  ④ 가중치 입력 길이와 특징 길이가 다르면 ValueError (decider 폴더와 decider.json 이 안 맞을 때 조용히 틀리지 않게)
+  ⑤ 저장 · 불러오기: decider.json 의 measures 를 Policy 가 읽는다. fit 의 예시 dict 에 "measures" 를 넣으면 그대로 쓴다.
+
+3. 바꾼 파일과 줄 (복사본 기준 · 원본 대비)
+- src/simthinkd/policy.py
+  · 4~16행 import(math · bisect_right) · SLOTS=8 · LEVELS=5
+  · 26~50행 measure_features (새 함수)
+  · 105행 encode(body, spec=None) 시그니처 · 112~114행 measures 검사와 mfeat 계산
+  · 171~176행 행마다 선택지 칸 × 측정 블록을 붙임 (spec 이 있을 때만)
+  · 201~213행 Policy.__init__(path, spec=None) · self.spec · check_width (새 함수)
+  · 215~216행 scores 에서 폭 검사 · 224~225행 predict(spec 전달) · 242행 scores_batch 폭 검사 · 254~256행 predict_batch(spec 전달)
+- src/simthinkd/core.py
+  · 59~80행 build_request(..., measures=None) · state.measures 를 float 로 저장
+  · 173행 Policy(path, spec=preset.measures) · 181~183행 measure_names (새 속성)
+  · 186~196행 Decider.request(..., measures=None) · 숫자 칸 없는 판단기에 measures 를 주면 거부
+  · 218~223행 ask_batch 가 spec 전달 · 231~234행 Decider.decide(..., measures=None)
+- src/simthinkd/train.py
+  · 78~99행 measure_spec (새 함수) · 102~105행 _encode_rows(..., spec) · 191~194행 fit_rows 가 train 몫으로 spec 계산 후 모든 몫에 적용
+  · 214~215행 decider.json 에 measures 저장 · 227~232행 fit() 이 예시 dict 의 measures 를 받음
+- tests/test_numeric_input.py (새 파일 · 7개 시험)
+- tests/.parity-data/numeric_reference.json (새 파일 · 원본 코드(simthinkd_oss, 수정 없음)가 만든 기준 답 100건 · 두 판단기 · 같은 상태 문장)
+  · 만든 방법: 원본 src 를 sys.path 앞에 넣고 Decider 호출. 실행 중 simthinkd.__file__ 이 원본 경로인지 확인하고 만들었다.
+
+4. 시험 결과 (실행 출력에서 옮김)
+- 원본 tests 18개 (pytest tests --ignore 3개 모듈 · 아래 참고): 18 passed (수정 전 기준선) → 수정 후에도 통과.
+- 전체 pytest (test_space.py · test_web_page.py 만 제외): 26 passed in 23.87s (원본 18 + 새 7 + notebook 1).
+  notebook 1개는 nbformat · nbclient · ipykernel 을 설치한 뒤 통과.
+- tests/test_package.py (학습 포함 자기 시험): 전부 PASS, 종료값 0 (langchain · mcp 는 설치 안 해서 SKIP — 원본과 같음).
+- test_numeric_input.py 7개 (실행 출력): 7 passed.
+  ① measures 없는 원본 대비 100건 · 결정 같음 · 확률 차 < 1e-6 (2번 시험 · 원본 기준 답 파일)
+  ② 블록을 0 으로 붙인 판단기(measures 칸 있음 · 요청에는 measures 없음) 100건 중 두 프리셋 모두 결정 같음. 확률 최대 차 2.39e-07 (float32 계산 순서 차이, 허용 1e-6)
+  ③ 특징 단조성: 표준화 값 증가 · 구간 단계 비감소 · 한 칸만 1 (값 0~6, 0.25 간격)
+  ④ 없는 측정값은 0 · 선택지 칸 배치(행은 자기 순번 칸만 0 아님) · 텍스트 특징은 바뀌지 않음
+  ⑤ 잘못된 입력 거부(없는 이름 · nan · 빈 measures · 숫자 칸 없는 판단기에 measures)
+  ⑥ 폭 불일치 거부 (spec 을 지운 폴더를 불러 쓰면 ValueError)
+  ⑦ 학습(합성 240건 · 200 걸음 · torch CPU) 후 저장 → 불러오기: 결정과 확률이 같음(차 < 1e-6), 학습된 숫자가 결정을 바꿈 (speed 3.8 → SLOW_BELT, speed 0.2 → PASS). sha256 같음.
+- 측정 예(학습 확인용 · 합성 장난감 데이터): 측정 없음 → PASS 1.0 · speed 0.2 → PASS 1.0 · speed 3.8 → SLOW_BELT 1.0.
+- 못 돌린 시험: tests/test_space.py (gradio 미설치 · 데모 앱) · tests/test_web_page.py (playwright 미설치 · 브라우저 필요). 이 둘은 판단기 호출 경로를 바꾸지 않았다(공개 함수 시그니처는 뒤에 기본값 인자만 추가).
+- 원본 전수 비교 (PREREG 3 의 "측정 없는 요청 50개 이상"): 100건 (프리셋 2 × 40 + 프리셋 2 × 10 · 최근 행동 있음/없음 섞음). 결정 100/100 같음.
+
+5. 한계와 남은 일
+- 이 단계는 입구만 단다. 실제 영상 191샷 학습(SD-num-mix)과 판정은 PREREG 3~4번 몫이고 아직 하지 않았다.
+- 숫자 입구 설정(걸음 수 · 학습률 · 실제 샷 무게)은 아직 고르지 않았다.
+- 5분위 경계와 평균 · 표준편차는 배우기 몫에서만 정한다(시험 몫을 보지 않는다). 이 코드는 그 규칙을 함수가 강제하지 않는다 — 호출하는 쪽(학습 스크립트)이 train 나눔만 넘겨야 한다. fit_rows 는 rows 의 split 칸을 따른다.
+- 선택지 8개 한도. 영상 카메라 판단은 5개 선택지라 문제없다.
+- 확률 차 2.4e-07 은 원본과 bit 단위 같지는 않다(0 칸 추가로 행렬곱 계산 순서가 달라짐). 결정은 100/100 같다.

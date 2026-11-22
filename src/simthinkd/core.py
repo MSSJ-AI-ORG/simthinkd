@@ -56,13 +56,15 @@ PRESETS = {
 }
 
 
-def build_request(state, actions, goal, *, url='sim://custom', title='', model='simthinkd', recent_actions=None):
-    """Turn (situation sentence, {action: description}, goal) into a decision request (see PROTOCOL.md)."""
+def build_request(state, actions, goal, *, url='sim://custom', title='', model='simthinkd', recent_actions=None,
+                  measures=None):
+    """Turn (situation sentence, {action: description}, goal) into a decision request (see PROTOCOL.md).
+    `measures` (optional) is {name: number}: the situation's numbers. Only a decider that learned measures uses them."""
     if not isinstance(state, str) or not state.strip():
         raise ValueError('state must be a non-empty sentence describing the situation')
     if not actions or len(actions) > 8:
         raise ValueError('offer between 1 and 8 actions')
-    return {
+    request = {
         'model': model,
         'state': {'page': {'url': url, 'title': title, 'text': state},
                   'elements': [{'id': name, 'role': 'button', 'label': name} for name in actions],
@@ -72,6 +74,11 @@ def build_request(state, actions, goal, *, url='sim://custom', title='', model='
                                                  for name, why in actions.items()},
                                     'instructions': {'goal': goal}}},
     }
+    if measures is not None:
+        if not isinstance(measures, dict) or not measures:
+            raise ValueError('measures must be a non-empty {name: number} dict')
+        request['state']['measures'] = {str(k): float(v) for k, v in measures.items()}
+    return request
 
 
 def answer(policy, body):
@@ -163,21 +170,30 @@ class Decider:
             else:
                 self.preset = {'name': path.stem, 'actions': None, 'goal': '', 'url': 'sim://custom', 'title': '',
                                'model': path.stem}
-        self.policy = Policy(path)
+        self.policy = Policy(path, spec=self.preset.get('measures'))
         self.sha256 = self.policy.digest
 
     @property
     def actions(self):
         return dict(self.preset['actions'] or {})
 
-    def request(self, state, actions=None, goal=None, tick=0, recent_actions=None):
+    @property
+    def measure_names(self):
+        """Names of the numbers this decider takes (empty for a decider that learned text only)."""
+        spec = self.policy.spec
+        return list(spec['names']) if spec else []
+
+    def request(self, state, actions=None, goal=None, tick=0, recent_actions=None, measures=None):
         actions = actions or self.preset['actions']
         if not actions:
             raise ValueError('this decider has no stored action set; pass actions={name: description}')
+        if measures is not None and self.policy.spec is None:
+            raise ValueError('this decider learned no measures; pass measures only to a decider trained with them')
         return build_request(state, actions, self.preset['goal'] if goal is None else goal,
                              url=self.preset.get('url', 'sim://custom'),
                              title=self.preset.get('title', '').format(tick=tick),
-                             model=self.preset.get('model', 'simthinkd'), recent_actions=recent_actions)
+                             model=self.preset.get('model', 'simthinkd'), recent_actions=recent_actions,
+                             measures=measures)
 
     def predict(self, body):
         """Protocol-level call: request dict in, `answers` dict out (same as the HTTP server)."""
@@ -203,7 +219,8 @@ class Decider:
                 raise ValueError(f'request {i} has no question to answer')
             for name, kind in body_jobs:
                 jobs.append((i, name, kind))
-                encoded.append(encode(body if name is None else _question_body(body, body['questions'][name])))
+                encoded.append(encode(body if name is None else _question_body(body, body['questions'][name]),
+                                      self.policy.spec))
         out = [{'answers': {}, 'meta': {'questions': 0}} for _ in bodies]
         for (i, name, kind), e, s in zip(jobs, encoded, self.policy.scores_batch([e[0] for e in encoded])):
             predicted = self.policy.decode(e, s)
@@ -211,9 +228,10 @@ class Decider:
             out[i]['meta']['questions'] += 1
         return out
 
-    def decide(self, state, actions=None, goal=None, tick=0, recent_actions=None):
-        """One decision for one situation sentence. Returns a Decision (choice, confidence, probabilities, ms)."""
-        body = self.request(state, actions, goal, tick, recent_actions)
+    def decide(self, state, actions=None, goal=None, tick=0, recent_actions=None, measures=None):
+        """One decision for one situation sentence. Returns a Decision (choice, confidence, probabilities, ms).
+        `measures` ({name: number}) is used only by a decider that learned measures (see measure_names)."""
+        body = self.request(state, actions, goal, tick, recent_actions, measures=measures)
         start = time.perf_counter()
         op = answer(self.policy, body)['operation']
         ms = (time.perf_counter() - start) * 1000
