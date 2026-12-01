@@ -16,7 +16,7 @@ from .relearn import RelearnReport, relearn
 from .router import HandoffMonitor, Route, Router, Skill, SkillTable
 from .score import Score, Scorer
 
-__version__ = '0.5.0'
+__version__ = '0.6.0'
 __all__ = ['Decider', 'Decision', 'Score', 'Scorer', 'available', 'build_request', 'fit', 'fit_score', '__version__',
            'Router', 'Route', 'Skill', 'SkillTable', 'HandoffMonitor', 'relearn', 'RelearnReport',
            'ScreenAdapter', 'PipelineAdapter', 'VectorAdapter',
