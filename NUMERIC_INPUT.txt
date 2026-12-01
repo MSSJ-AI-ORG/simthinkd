@@ -1,11 +1,11 @@
 심씽크 D 복사본 숫자 입구 (PREREG_simthinkd_numeric_v0.5 · 1번) — 2026-11-22
-원본 H:/01_Work_and_Projects/rlcd/simthinkd_oss 는 건드리지 않았다. 고친 곳은 이 복사본뿐이다.
+원본(0.3.0 소스 폴더)은 건드리지 않았다. 고친 곳은 이 복사본뿐이다.
 
 1. 복사 (무엇을 뺐나)
 - 복사: simthinkd_oss 전체(src · tests · docs · examples · web · thermostat · tools · ops · space · java · notebooks 등).
 - 뺌: build/ (3.7M · 빌드 산출) · assets/ (17M · 그림·소개 자산, 판정과 무관) · .pytest_cache · __pycache__ · *.egg-info(설치 때 다시 생김).
 - 원본에 .git 폴더는 없었다. 가중치 npz 2개(src/simthinkd/weights)는 빠짐없이 복사(판정에 필요).
-- 가상환경: H:/01_Work_and_Projects/rlcd/simthinkd_numfork/.venv (Python 3.12.10 · 시스템 파이썬 아님).
+- 가상환경: 복사본 안 .venv (Python 3.12.10 · 시스템 파이썬 아님).
   numpy 2.5.5 · torch 2.15.0+cpu · pytest · nbformat · nbclient · ipykernel · simthinkd 0.3.0 편집 가능 설치([train] 포함).
 
 2. 설계 (고른 방식과 이유)
