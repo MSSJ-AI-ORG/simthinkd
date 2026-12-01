@@ -2,7 +2,7 @@
 
 ## 0.6.0 - 2026-12-02
 
-GitHub source release (not published to PyPI). Every new option is off by default except the card hash check below (**changed default**).
+Released on GitHub and PyPI on 2026-12-02. Every new option is off by default except the card hash check below (**changed default**).
 
 - Optional sentence embeddings for Python rankers. A paired fit saves A2 and A0 weights. A missing or invalid embedding response selects the A0 ranker for that request.
 - Optional learned `ignore` outcome for background speech. A confident non-command produces a separate router result and keeps the existing safety checks. See [A2 and ignore](docs/A2.md).
