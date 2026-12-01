@@ -183,7 +183,7 @@ class SkillTable:
 
 @dataclass(frozen=True)
 class Route:
-    """The router's answer: kind 'action' (do `action` now) or 'handoff' (ask the large model; `reason` says why)."""
+    """The router's answer: kind 'action' (do `action` now) or 'handoff' (ask the large model), or opt-in 'ignore'."""
     kind: str
     state: str
     confidence: float
@@ -199,6 +199,8 @@ class Route:
         return self.kind == 'handoff'
 
     def __str__(self):
+        if self.kind == 'ignore':
+            return f'IGNORE [{self.state} {self.confidence:.0%}, {self.ms:.2f} ms]'
         what = self.action if self.kind == 'action' else f'HANDOFF {self.reason}' + (f' ({self.detail})' if self.detail else '')
         return f'{what} [{self.state} {self.confidence:.0%}, {self.ms:.2f} ms]'
 
@@ -311,9 +313,10 @@ class Router:
             state, p = decision.choice, float(decision.confidence)
             skill = self.skills.get(state)
             reason = detail = None
-            if p < self.tau:
+            ignore = state == 'ignore' and getattr(self.decider, 'ignore_enabled', False)
+            if p < self.tau or (ignore and not 0 <= p <= 1):
                 reason = LOW_CONFIDENCE
-            elif skill is None:
+            elif skill is None and not ignore:
                 reason = UNKNOWN_STATE
             else:
                 detail = self.check_progress(state)
@@ -323,11 +326,13 @@ class Router:
                 self._last, self._expect = None, None
                 route = Route('handoff', state, p, None, reason, detail, None, ms, decision.probabilities)
                 self.handed_over.append(observation)
+            elif ignore:
+                route = Route('ignore', state, p, ms=ms, probabilities=decision.probabilities)
             else:
                 self._last = None if skill.final else state
                 self._expect = skill.expect
                 route = Route('action', state, p, skill.action, None, None, skill.expect, ms, decision.probabilities)
-            self.counts[reason or 'action'] += 1
+            self.counts[reason or route.kind] += 1
             if self.monitor is not None:
                 self.monitor.add(route)
             return route

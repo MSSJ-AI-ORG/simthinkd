@@ -17,6 +17,8 @@ or "not applicable" with the reason. "Internal" means it exists outside this rep
 | R9 | Relearn safety (0.6.0.dev0, off by default): archive of every training set merged in automatically, placeholder label descriptions warned or refused, old/new comparison on held-out shots before the swap; manual docs/RELEARN_SAFETY.md. |
 | R10 | A decider loaded from a folder is refused when its weights file does not match the `sha256` in its card (default on, can be switched off). |
 | R7 | DOM input as an extra or alternative input, and a two-step hybrid (capture decides, DOM verifies). No typed values leak, bounded length, deterministic order. A generic popup rule that closes only popups without a decision. The frozen router.py, relearn.py and adapters.py are not changed. |
+| R11 | Optional A2 text features and a calibrated A0 fallback, with byte-identical default features. |
+| R12 | Optional ignore outcome for non-commands. Reject its training label when disabled and retain routing safeguards. |
 
 ## Requirements traceability (RTM)
 
@@ -32,6 +34,8 @@ or "not applicable" with the reason. "Internal" means it exists outside this rep
 | R8 | docs/SCREEN.md (Guards, loop) | src/simthinkd/screen_actions.py: `NoClickBands`, `open_or_press`, `ExpectAfter`, `RuleFirst`, `PageTextCheck` | tests/test_screen_actions.py (5 tests, each with a planted wrong case) | pass |
 | R9 | docs/RELEARN_SAFETY.md (1-3) | src/simthinkd/relearn.py: `relearn(archive=, descriptions=, placeholder=, holdout=, max_drop=)`, `RelearnReport.swapped` / `.safety` | tests/test_relearn_safety.py: `test_default_log_line_is_the_050_line`, `test_archive_keeps_old_examples_without_base_examples`, `test_placeholder_labels_refuse_warn_or_describe`, `test_worse_new_decider_is_not_swapped_and_is_logged` (negative), `test_holdout_without_max_drop_only_measures_and_reports_overlap`; tests/test_router_example.py unchanged | pass |
 | R10 | docs/RELEARN_SAFETY.md (4) | src/simthinkd/core.py: `Decider(path, check_sha256=True)` | tests/test_relearn_safety.py: `test_card_hash_good_card_loads`, `test_card_hash_swapped_weights_are_refused_unless_turned_off` (negative), `test_card_hash_wrong_record_and_missing_record` (negative) | pass |
+| R11 | docs/A2.md | embeddings.py, policy.py, train.py, core.py | tests/test_a2.py (frozen A0 bytes, feature values, provider faults and mixed batches) | _out/test_output.txt |
+| R12 | docs/A2.md | train.py, core.py, router.py | tests/test_a2.py (learned ignore, guard precedence, disabled label, ninth candidate) | _out/test_output.txt |
 
 ## Register (35 document types)
 

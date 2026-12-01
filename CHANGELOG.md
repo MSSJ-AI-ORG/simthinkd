@@ -2,6 +2,9 @@
 
 ## 0.6.0.dev0 - internal, not released
 
+- Optional sentence embeddings for Python rankers. A paired fit saves A2 and A0 weights. A missing or invalid embedding response selects the A0 ranker for that request.
+- Optional learned `ignore` outcome for background speech. A confident non-command produces a separate router result and keeps the existing safety checks. See [A2 and ignore](docs/A2.md).
+
 - Relearn safety (plan item 6), all off by default, so a call without them behaves and logs as in 0.5.0: `archive=folder` keeps every training set as `examples_NNNN.jsonl` and merges the last one in automatically, so the old examples are kept even when the caller passes no `base_examples` (refused if the archive belongs to another decider or an archived file changed); `descriptions={label: text}` and `placeholder='allow' | 'warn' | 'refuse'` for labels that would only get `State <label>.`; `holdout=[(observation, label)]` with `max_drop=` scores the old and new decider on the same held-out shots before the swap and keeps the old one when the new one drops by more than `max_drop` (`report.swapped` is False, the monitor stays fired, the line is logged). A log line with any of these options uses schema `simthinkd-relearn/2` with `swapped` and `safety`. Manual: docs/RELEARN_SAFETY.md.
 - Card hash check (plan item 8): `Decider(folder)` now compares the weights file with the `sha256` recorded in the folder's `decider.json` and refuses a mismatch (`RuntimeError`), as the shipped presets always did. **Changed default:** 0.5.0 loaded such a folder without a check. `Decider(folder, check_sha256=False)` loads as 0.5.0 did; a card without a `sha256` field still loads unchecked.
 - The router example's frozen `relearn.py` changed again; `examples/router_screen/PREREG_router_screen.amend.json` names the new hash and the rerun evidence (same digest as the unchanged code on the same machine).

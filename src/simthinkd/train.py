@@ -65,7 +65,8 @@ def _ranker(torch, width):
 
 def _probabilities(torch, scores, groups, mask, temperature=1.):
     scores = scores / temperature
-    membership = (groups[..., None] == torch.arange(8, device=scores.device)) & mask[..., None]
+    slots = 9 if groups.shape[1] > 8 and (groups == 8).any() else 8
+    membership = (groups[..., None] == torch.arange(slots, device=scores.device)) & mask[..., None]
     count = membership.sum(1)
     expanded = scores[..., None].masked_fill(~membership, -1e9)
     denom = torch.logsumexp(expanded, 1)
@@ -99,10 +100,11 @@ def measure_spec(rows):
             'fitted_on_values': {n: len(values[n]) for n in names}}
 
 
-def _encode_rows(torch, items, device, spec=None):
+def _encode_rows(torch, items, device, spec=None, embedding_provider=None):
     features, groups, labels = [], [], []
     for row in items:
-        x, g, candidates, _ = encode(row['request'], spec)
+        x, g, candidates, _ = encode(row['request'], spec, embedding_provider=embedding_provider,
+                                     require_embeddings=True)
         gold = row['expected']
         op = gold['operation']
         target = gold.get(op.lower() + '_target')
@@ -174,24 +176,10 @@ def _fit_one(torch, initial, train, validation, steps, seed, log):
                    'seconds': time.perf_counter() - started, 'validation_brier': best, 'events': events}
 
 
-def fit_rows(rows, out, steps=600, seed=31, card=None, quiet=False):
-    """Train from protocol rows {"id", "request", "expected": {"operation", "<op>_target"?}}; returns a Decider."""
-    torch = _torch()
-    out = Path(out)
-    out.mkdir(parents=True, exist_ok=True)
-    log = (lambda record: None) if quiet else (lambda record: print(json.dumps(record), flush=True))
-    torch.set_num_threads(min(4, os.cpu_count() or 1))
-    torch.use_deterministic_algorithms(True)
-    device = 'cuda' if torch.cuda.is_available() else 'cpu'
-    splits = {'train': [], 'validation': [], 'calibration': []}
-    for row in rows:
-        splits[row.get('split') or split_for(row['id'])].append(row)
-    if min(len(v) for v in splits.values()) == 0:
-        raise ValueError('need enough examples for train/validation/calibration splits (about 100 or more)')
-    spec = measure_spec(splits['train'])
+def _train_weights(torch, splits, device, spec, provider, steps, seed, log):
     parts = {}
     for name, items in splits.items():
-        parts[name], width = _encode_rows(torch, items, device, spec)
+        parts[name], width = _encode_rows(torch, items, device, spec, provider)
     torch.manual_seed(seed)
     initial = _ranker(torch, width).to(device)
     model, record = _fit_one(torch, initial, parts['train'], parts['validation'], steps, seed, log)
@@ -202,40 +190,101 @@ def fit_rows(rows, out, steps=600, seed=31, card=None, quiet=False):
         losses = [float(_brier(torch, _probabilities(torch, scores, cg, cm, float(t))[0], cy)) for t in temperatures]
     temperature = float(temperatures[int(np.argmin(losses))])
     arrays = {k: v.detach().cpu().numpy() for k, v in model.state_dict().items()}
-    path = out / 'weights.npz'
-    np.savez_compressed(path, **arrays, temperature=np.array(temperature))
+    arrays['temperature'] = np.array(temperature)
+    return arrays, {'temperature': temperature, 'parameters': sum(p.numel() for p in model.parameters()),
+                    'training': record, 'calibration_brier': min(losses)}
+
+
+def fit_rows(rows, out, steps=600, seed=31, card=None, quiet=False, *, embedding_provider=None, ignore_enabled=False):
+    """Train from protocol rows {"id", "request", "expected": {"operation", "<op>_target"?}}; returns a Decider."""
+    torch = _torch()
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    log = (lambda record: None) if quiet else (lambda record: print(json.dumps(record), flush=True))
+    torch.set_num_threads(min(4, os.cpu_count() or 1))
+    torch.use_deterministic_algorithms(True)
+    device = 'cuda' if torch.cuda.is_available() else 'cpu'
+    splits = {'train': [], 'validation': [], 'calibration': []}
+    for row in rows:
+        request = row['request']
+        operation = request['questions']['operation']
+        criteria = operation['criteria']
+        if not ignore_enabled and ('ignore' in criteria or row['expected']['operation'] == 'ignore'):
+            raise ValueError("label 'ignore' requires ignore_enabled=True")
+        if len(criteria) > 8 and not ignore_enabled:
+            raise ValueError('offer at most 8 ordinary actions')
+        if ignore_enabled:
+            criteria = dict(criteria)
+            criteria.setdefault('ignore', 'Not a command.')
+            if len(criteria) > 9:
+                raise ValueError('offer at most 8 ordinary actions plus ignore')
+            operation = dict(operation, criteria=criteria)
+            row = dict(row, request=dict(request, questions=dict(request['questions'], operation=operation)))
+        splits[row.get('split') or split_for(row['id'])].append(row)
+    if min(len(v) for v in splits.values()) == 0:
+        raise ValueError('need enough examples for train/validation/calibration splits (about 100 or more)')
+    spec = measure_spec(splits['train'])
+    if ignore_enabled and spec and any(len(row['request']['questions']['operation']['criteria']) == 9
+                    for items in splits.values() for row in items):
+        spec['slots'] = 9
     card = dict(card or {})
-    card.update({'weights': path.name, 'sha256': sha(path), 'temperature': temperature,
-                 'parameters': sum(p.numel() for p in model.parameters()),
-                 'examples': {k: len(v) for k, v in splits.items()}, 'training': record,
-                 'calibration_brier': min(losses), 'device': device, 'torch': torch.__version__,
+    for key in ('ignore_enabled', 'a2'):
+        card.pop(key, None)
+    if ignore_enabled:
+        card['ignore_enabled'] = True
+        if card.get('actions') is not None:
+            card['actions'] = dict(card['actions'])
+            card['actions'].setdefault('ignore', 'Not a command.')
+    if embedding_provider is not None:
+        arrays, stats = _train_weights(torch, splits, device, spec, embedding_provider, steps, seed, log)
+        a2_arrays, a2_stats = arrays, stats
+    arrays, stats = _train_weights(torch, splits, device, spec, None, steps, seed, log)
+    if embedding_provider is not None:
+        a2_path = out / 'weights-a2.npz'
+        np.savez_compressed(a2_path, **a2_arrays)
+        card['a2'] = dict(a2_stats, weights=a2_path.name, sha256=sha(a2_path))
+    path = out / 'weights.npz'
+    np.savez_compressed(path, **arrays)
+    card.update(stats)
+    card.update({'weights': path.name, 'sha256': sha(path),
+                 'examples': {k: len(v) for k, v in splits.items()}, 'device': device, 'torch': torch.__version__,
                  'created_at': datetime.now(timezone.utc).isoformat(),
                  'initialization': 'random (no pretrained weights)'})
     if spec is not None:
         card['measures'] = spec
     (out / 'decider.json').write_text(json.dumps(card, ensure_ascii=False, indent=1), encoding='utf8')
-    return Decider(str(out))
+    return Decider(str(out), embedding_provider=embedding_provider)
 
 
-def fit(examples, actions, goal='', out='my_decider', steps=600, seed=31, name=None, quiet=False):
+def fit(examples, actions, goal='', out='my_decider', steps=600, seed=31, name=None, quiet=False, *,
+        embedding_provider=None, ignore_enabled=False):
     """Train a decider from (situation sentence, action name) pairs. Returns a ready Decider."""
-    if not actions or len(actions) > 8:
+    if 'ignore' in (actions or {}) and not ignore_enabled:
+        raise ValueError("label 'ignore' requires ignore_enabled=True")
+    if not actions or len(set(actions) - {'ignore'}) > 8:
         raise ValueError('offer between 1 and 8 actions: {name: short description}')
+    if ignore_enabled:
+        actions = dict(actions)
+        actions.setdefault('ignore', 'Not a command.')
     rows = []
     for i, item in enumerate(examples):
         state, action = (item['state'], item['action']) if isinstance(item, dict) else item
         measures = item.get('measures') if isinstance(item, dict) else None
+        if action == 'ignore' and not ignore_enabled:
+            raise ValueError("label 'ignore' requires ignore_enabled=True")
         if action not in actions:
             raise ValueError(f'example {i}: action {action!r} is not in actions')
         row_id = f'ex{i:07d}:' + hashlib.sha256(state.encode()).hexdigest()[:8]
-        rows.append({'id': row_id, 'request': build_request(state, actions, goal, measures=measures),
+        rows.append({'id': row_id, 'request': build_request(state, actions, goal, measures=measures,
+                                                           ignore_enabled=ignore_enabled),
                      'expected': {'operation': action}})
     card = {'name': name or Path(out).name, 'actions': dict(actions), 'goal': goal,
             'url': 'sim://custom', 'title': '', 'model': 'simthinkd'}
-    return fit_rows(rows, out, steps=steps, seed=seed, card=card, quiet=quiet)
+    return fit_rows(rows, out, steps=steps, seed=seed, card=card, quiet=quiet,
+                    embedding_provider=embedding_provider, ignore_enabled=ignore_enabled)
 
 
-def fit_dir(data, out, steps=600, seed=31, quiet=False):
+def fit_dir(data, out, steps=600, seed=31, quiet=False, *, embedding_provider=None, ignore_enabled=False):
     """Train from a folder holding train/validation/calibration .jsonl.gz protocol rows."""
     rows = []
     for split in ['train', 'validation', 'calibration']:
@@ -248,4 +297,5 @@ def fit_dir(data, out, steps=600, seed=31, quiet=False):
             'url': first['state']['page'].get('url', 'sim://custom'), 'title': first['state']['page'].get('title', ''),
             'model': first.get('model', 'simthinkd'),
             'data_sha256': {s: sha(Path(data) / f'{s}.jsonl.gz') for s in ['train', 'validation', 'calibration']}}
-    return fit_rows(rows, out, steps=steps, seed=seed, card=card, quiet=quiet)
+    return fit_rows(rows, out, steps=steps, seed=seed, card=card, quiet=quiet,
+                    embedding_provider=embedding_provider, ignore_enabled=ignore_enabled)

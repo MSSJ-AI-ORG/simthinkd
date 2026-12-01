@@ -102,7 +102,7 @@ def overlap(a, b):
             float(bool(str(b)) and str(b).casefold() in str(a).casefold())]
 
 
-def encode(body, spec=None):
+def encode(body, spec=None, *, embedding_provider=None, require_embeddings=False):
     """Feature rows for one question. `spec` (a decider that learned measures) appends, to every row,
     the measure vector times that row's choice slot; without spec the features are exactly the text features."""
     rows, operations = rows_for(body)
@@ -169,13 +169,25 @@ def encode(body, spec=None):
         numeric += page_match + [is_done*v for v in page_match]
         vector = np.concatenate([*shared, hashed(local), hashed(focus), *products, np.array(numeric, np.float32)])
         if mfeat is not None:
-            if row['group'] >= SLOTS:
-                raise ValueError(f'the measure input supports at most {SLOTS} choices')
-            slot = np.zeros(SLOTS, np.float32)
+            slots = spec.get('slots', SLOTS)
+            if row['group'] >= slots:
+                raise ValueError(f'the measure input supports at most {slots} choices')
+            slot = np.zeros(slots, np.float32)
             slot[row['group']] = 1.
             vector = np.concatenate([vector, np.kron(slot, mfeat)])
         result.append(vector)
-    return np.stack(result), np.array([r['group'] for r in rows], np.int64), rows, operations
+    features = np.stack(result)
+    groups = np.array([r['group'] for r in rows], np.int64)
+    if embedding_provider is not None:
+        from .embeddings import EmbeddingUnavailable, embedding_rows
+        try:
+            extra = embedding_rows(body, operations, groups, embedding_provider)
+        except EmbeddingUnavailable:
+            if require_embeddings:
+                raise
+        else:
+            features = np.concatenate([features, extra], axis=1)
+    return features, groups, rows, operations
 
 
 def softmax(v):
@@ -206,6 +218,8 @@ class Policy:
             self.w = {key: saved[key].copy() for key in saved.files}
         self.temperature = float(self.w.get('temperature', 1.))
         self.spec = spec
+        self.embedding_provider = None
+        self.a2 = None
 
     def check_width(self, x):
         if x.shape[1] != self.w['local.weight'].shape[1]:
@@ -222,7 +236,14 @@ class Policy:
         return (z @ w['score.weight'].T + w['score.bias'])[:, 0]
 
     def predict(self, body):
-        return self.decode(encode(body, self.spec), self.scores)
+        policy, encoded = self._encode(body)
+        return policy.decode(encoded, policy.scores)
+
+    def _encode(self, body):
+        encoded = encode(body, self.spec, embedding_provider=self.embedding_provider)
+        width = encoded[0].shape[1]
+        policy = self if width == self.w['local.weight'].shape[1] else self.a2
+        return policy or self, encoded
 
     def decode(self, encoded, scores):
         x, groups, rows, operations = encoded
@@ -253,7 +274,14 @@ class Policy:
 
     def predict_batch(self, bodies):
         """predict() for many requests: encoding is per request, the network runs once over all of them."""
-        encoded = [encode(b, self.spec) for b in bodies]
-        if not encoded:
-            return []
-        return [self.decode(e, s) for e, s in zip(encoded, self.scores_batch([e[0] for e in encoded]))]
+        batches = {}
+        results = []
+        for body in bodies:
+            policy, encoded = self._encode(body)
+            batches.setdefault(policy, []).append((len(results), encoded))
+            results.append(None)
+        for policy, batch in batches.items():
+            scores = policy.scores_batch([encoded[0] for _, encoded in batch])
+            for (index, encoded), score in zip(batch, scores):
+                results[index] = policy.decode(encoded, score)
+        return results

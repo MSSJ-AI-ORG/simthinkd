@@ -15,7 +15,13 @@
      "date": "2026-10-27"
     }
    ]
+  },
+  "../../src/simthinkd/router.py": {
+   "sealed_sha256": "06ffc0c01f19d7dc89c5c2c484d45c89c2f82663ee8da29817359565e550394d",
+   "current_sha256": "5552ccef381bda3279926886f2c95e54064f1acb53273975d6ab8e45a60a9013",
+   "reason": "Add a non-executing ignore route only for a decider trained with ignore_enabled.",
+   "evidence": "Router screen example on 4970d79 and on the patched tree on the same machine: both result digests 203a6bbf37f429a9d75568a0cf48ef093663a74cc77581911706153016842f38."
   }
  },
- "date": "2026-11-22"
+ "date": "2026-12-01"
 }

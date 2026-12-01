@@ -13,7 +13,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .policy import Policy, encode
+from .policy import Policy
 
 WEIGHTS = Path(__file__).resolve().parent / 'weights'
 
@@ -57,12 +57,12 @@ PRESETS = {
 
 
 def build_request(state, actions, goal, *, url='sim://custom', title='', model='simthinkd', recent_actions=None,
-                  measures=None):
+                  measures=None, ignore_enabled=False):
     """Turn (situation sentence, {action: description}, goal) into a decision request (see PROTOCOL.md).
     `measures` (optional) is {name: number}: the situation's numbers. Only a decider that learned measures uses them."""
     if not isinstance(state, str) or not state.strip():
         raise ValueError('state must be a non-empty sentence describing the situation')
-    if not actions or len(actions) > 8:
+    if not actions or len(actions) > (9 if ignore_enabled and 'ignore' in actions else 8):
         raise ValueError('offer between 1 and 8 actions')
     request = {
         'model': model,
@@ -157,7 +157,7 @@ class Decider:
     weights file that does not match is refused (RuntimeError), as the shipped presets always were. 0.5.0 did not check
     folders; check_sha256=False loads as 0.5.0 did. A card without a recorded "sha256" loads unchecked, as before."""
 
-    def __init__(self, name_or_path='doom-defend', check_sha256=True):
+    def __init__(self, name_or_path='doom-defend', check_sha256=True, *, embedding_provider=None):
         preset = PRESETS.get(name_or_path)
         if preset:
             path = WEIGHTS / preset['weights']
@@ -181,6 +181,21 @@ class Decider:
                 self.preset = {'name': path.stem, 'actions': None, 'goal': '', 'url': 'sim://custom', 'title': '',
                                'model': path.stem}
         self.policy = Policy(path, spec=self.preset.get('measures'))
+        self.ignore_enabled = self.preset.get('ignore_enabled', False)
+        if embedding_provider is not None:
+            info = self.preset.get('a2')
+            if not info:
+                raise ValueError('embedding_provider needs a decider trained with A2 weights')
+            if not callable(embedding_provider):
+                raise TypeError('embedding_provider must be callable')
+            a2 = Policy(path.parent / info['weights'], spec=self.policy.spec)
+            if check_sha256 and a2.digest != info['sha256']:
+                raise RuntimeError('A2 weights do not match the recorded SHA-256')
+            from .embeddings import WIDTH
+            if a2.w['local.weight'].shape[1] != self.policy.w['local.weight'].shape[1] + 3 * WIDTH:
+                raise ValueError('A2 feature width does not match the base decider')
+            self.policy.a2 = a2
+            self.policy.embedding_provider = embedding_provider
         self.sha256 = self.policy.digest
 
     @property
@@ -203,7 +218,7 @@ class Decider:
                              url=self.preset.get('url', 'sim://custom'),
                              title=self.preset.get('title', '').format(tick=tick),
                              model=self.preset.get('model', 'simthinkd'), recent_actions=recent_actions,
-                             measures=measures)
+                             measures=measures, ignore_enabled=self.ignore_enabled)
 
     def predict(self, body):
         """Protocol-level call: request dict in, `answers` dict out (same as the HTTP server)."""
@@ -222,18 +237,16 @@ class Decider:
         bodies = list(bodies)
         if not bodies:
             return []
-        jobs, encoded = [], []
+        jobs, requests = [], []
         for i, body in enumerate(bodies):
             body_jobs = _jobs(body)
             if not body_jobs:  # checked per request, so a neighbour in the batch never changes the outcome
                 raise ValueError(f'request {i} has no question to answer')
             for name, kind in body_jobs:
                 jobs.append((i, name, kind))
-                encoded.append(encode(body if name is None else _question_body(body, body['questions'][name]),
-                                      self.policy.spec))
+                requests.append(body if name is None else _question_body(body, body['questions'][name]))
         out = [{'answers': {}, 'meta': {'questions': 0}} for _ in bodies]
-        for (i, name, kind), e, s in zip(jobs, encoded, self.policy.scores_batch([e[0] for e in encoded])):
-            predicted = self.policy.decode(e, s)
+        for (i, name, kind), predicted in zip(jobs, self.policy.predict_batch(requests)):
             out[i]['answers'].update(answer_from(predicted) if name is None else {name: _general_answer(kind, predicted)})
             out[i]['meta']['questions'] += 1
         return out
